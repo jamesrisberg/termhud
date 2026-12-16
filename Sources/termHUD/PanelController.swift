@@ -50,6 +50,12 @@ final class PanelController: NSObject, NSWindowDelegate {
     private(set) var previousApp: NSRunningApplication?
     /// Tracks whether the latest show took focus (for unit tests and hide focus restoration).
     private(set) var lastShowTookFocus = false
+    /// Injectable in tests so focus-return tests never depend on which app is frontmost.
+    var frontmostAppProvider: () -> NSRunningApplication? = { NSWorkspace.shared.frontmostApplication }
+    /// Injectable in tests so key-state transitions can be exercised deterministically.
+    var isWindowKeyProvider: (() -> Bool)?
+
+    private var windowIsKey: Bool { isWindowKeyProvider?() ?? window.isKeyWindow }
 
     /// Called when visibility or session status changes (for `state` events).
     var onStateChange: (() -> Void)?
@@ -95,14 +101,17 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     /// Handles double-Escape hide and Return-to-restart after shell exit while leaving single
     /// Escape, IME composition, and all normal terminal input untouched.
-    private func handlePanelKeyDown(_ event: NSEvent) -> Bool {
+    func handlePanelKeyDown(_ event: NSEvent) -> Bool {
+        guard isShown else { return false }
         session.handleKeyActivity()
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if event.keyCode == 36, modifiers.isEmpty, !session.isRunning, session.restartIfExited() {
             escapeDetector.reset()
+            session.updateSecureInput(panelIsKey: isShown && windowIsKey)
             return true
         }
         if event.keyCode == 53, modifiers.isEmpty {
+            guard !event.isARepeat else { return false }
             if escapeDetector.recordEscape(at: event.timestamp, isComposing: session.isComposingIME) {
                 hide()
                 return true
@@ -199,10 +208,8 @@ final class PanelController: NSObject, NSWindowDelegate {
 
         let shouldFocus = HUDPanelWindow.takesFocus(transition)
         lastShowTookFocus = shouldFocus
-        if !isShown, shouldFocus,
-           let front = NSWorkspace.shared.frontmostApplication,
-           front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-            previousApp = front
+        if shouldFocus, !windowIsKey, previousApp == nil {
+            capturePreviousApp()
         }
 
         isShown = true
@@ -219,7 +226,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         if shouldFocus {
             window.activateOnShow(transition)
             window.makeFirstResponder(session.terminalNSView)
-            session.updateSecureInput(panelIsKey: window.isKeyWindow)
+            session.updateSecureInput(panelIsKey: windowIsKey)
         }
         onStateChange?()
     }
@@ -228,13 +235,16 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// to the previous application if the panel was key.
     func hide(_ transition: HUDPanelTransition = HUDPanelTransition()) {
         guard isShown else { return }
-        let hadFocus = window.isKeyWindow || lastShowTookFocus
+        let hadFocus = windowIsKey || lastShowTookFocus
         isShown = false
         lastShowTookFocus = false
+        escapeDetector.reset()
         session.releaseSecureInput()
 
         if hadFocus {
             returnFocusToPreviousApp()
+        } else {
+            previousApp = nil
         }
 
         if let to = transition.to {
@@ -263,6 +273,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         session.restartSession()
         if isShown {
             window.makeFirstResponder(session.terminalNSView)
+            session.updateSecureInput(panelIsKey: windowIsKey)
         }
     }
 
@@ -280,16 +291,33 @@ final class PanelController: NSObject, NSWindowDelegate {
     // MARK: - NSWindowDelegate
 
     func windowDidBecomeKey(_ notification: Notification) {
+        guard isShown else {
+            session.releaseSecureInput()
+            return
+        }
+        if previousApp == nil {
+            capturePreviousApp()
+        }
         window.makeFirstResponder(session.terminalNSView)
         session.updateSecureInput(panelIsKey: true)
     }
 
     func windowDidResignKey(_ notification: Notification) {
         escapeDetector.reset()
+        lastShowTookFocus = false
+        previousApp = nil
         session.updateSecureInput(panelIsKey: false)
     }
 
     // MARK: - Focus & Layout helpers
+
+    private func capturePreviousApp() {
+        guard let front = frontmostAppProvider(),
+              front.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+            return
+        }
+        previousApp = front
+    }
 
     private func returnFocusToPreviousApp() {
         let target = previousApp

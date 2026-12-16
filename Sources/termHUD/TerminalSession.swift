@@ -147,15 +147,38 @@ enum TerminalPalette {
     }
 }
 
+/// Coalesces high-frequency PTY output callbacks onto a single pending main-queue refresh.
+final class OutputRefreshCoalescer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending = false
+
+    /// Returns true if the caller should schedule a main-queue drain, false if one is already queued.
+    func markPending() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if pending { return false }
+        pending = true
+        return true
+    }
+
+    /// Marks the queued drain as running so subsequent output can schedule another pass.
+    func consume() {
+        lock.lock()
+        pending = false
+        lock.unlock()
+    }
+}
+
 /// Manages the live SwiftTerm `LocalProcessTerminalView`, persistent login shell pty,
 /// working-directory inspection, and `SecureInputGuard`.
 @MainActor
 final class LiveTerminalSession: NSObject, TerminalSessionControlling, LocalProcessTerminalViewDelegate {
     private let model: AppModel
     private let secureGuard: SecureInputGuard
+    private let outputRefresh = OutputRefreshCoalescer()
     private var terminalView: LocalProcessTerminalView
     private var pollTimer: Timer?
-    private var isPanelKey = false
+    private(set) var isPanelKey = false
     private var isSnapshotMode = false
 
     var onStateChange: (() -> Void)?
@@ -199,8 +222,11 @@ final class LiveTerminalSession: NSObject, TerminalSessionControlling, LocalProc
 
     private func wireTerminalView(_ view: LocalProcessTerminalView) {
         view.processDelegate = self
+        let coalescer = outputRefresh
         view.setProcessOutputHandler { [weak self] in
+            guard coalescer.markPending() else { return }
             DispatchQueue.main.async { [weak self] in
+                coalescer.consume()
                 self?.refreshPTYState()
             }
         }
@@ -228,8 +254,10 @@ final class LiveTerminalSession: NSObject, TerminalSessionControlling, LocalProc
 
     func restartSession() {
         guard !isSnapshotMode else { return }
-        releaseSecureInput()
+        let wasKey = isPanelKey
+        clearActiveSecureInput()
         replaceTerminalViewAndStart()
+        updateSecureInput(panelIsKey: wasKey)
     }
 
     func terminateSession() {
@@ -253,7 +281,7 @@ final class LiveTerminalSession: NSObject, TerminalSessionControlling, LocalProc
         guard terminalView.process.running else { return false }
         let shellPID = terminalView.process.shellPid
         guard shellPID > 0, let state = inspectPTY() else { return false }
-        return state.isShellForeground(shellPID: shellPID)
+        return state.isSafeForRunExecution(shellPID: shellPID)
     }
 
     func sendBytes(_ bytes: [UInt8]) {
@@ -274,6 +302,12 @@ final class LiveTerminalSession: NSObject, TerminalSessionControlling, LocalProc
     func releaseSecureInput() {
         isPanelKey = false
         stopPolling()
+        clearActiveSecureInput()
+    }
+
+    /// Releases any held Secure Keyboard Entry without forgetting whether the panel is still key
+    /// (used when a shell exits or restarts while the panel stays focused).
+    private func clearActiveSecureInput() {
         secureGuard.release()
         if model.secureInputActive {
             model.secureInputActive = false
@@ -411,7 +445,7 @@ final class LiveTerminalSession: NSObject, TerminalSessionControlling, LocalProc
 
     func processTerminated(source: TerminalView, exitCode: Int32?) {
         guard source === terminalView else { return }
-        releaseSecureInput()
+        clearActiveSecureInput()
         model.isSessionRunning = false
         model.lastExitCode = exitCode
         let statusNote = exitCode.map { "exit \($0)" } ?? "terminated"
@@ -421,9 +455,13 @@ final class LiveTerminalSession: NSObject, TerminalSessionControlling, LocalProc
 
     func processFailedToStart(source: TerminalView, error: LocalProcessError) {
         guard source === terminalView else { return }
-        releaseSecureInput()
+        clearActiveSecureInput()
         model.isSessionRunning = false
         model.notice = "Shell failed to start: \(error)"
         onStateChange?()
+    }
+
+    func simulateProcessTerminatedForTesting(exitCode: Int32?) {
+        processTerminated(source: terminalView, exitCode: exitCode)
     }
 }

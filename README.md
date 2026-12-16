@@ -21,7 +21,7 @@ ls ~/dev            # hudkit  termhud
 
 | Key | Does |
 |---|---|
-| Control-Option-T | show or hide termHUD (proposed default) |
+| Control-Option-T | show or hide termHUD |
 | Escape, Escape | hide termHUD and return focus to the previous app (suppressed during IME composition) |
 
 While MacHUD runs it owns the shortcut (change it on MacHUD's Shortcuts page); standalone, termHUD registers the default itself. MacHUD's search bar offers:

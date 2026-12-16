@@ -35,6 +35,13 @@ public struct PTYState: Equatable, Sendable {
         return fg == shellPID
     }
 
+    /// True when `run` may safely execute a command with Return: the login shell itself owns
+    /// the foreground process group AND is not currently at an echo-off password prompt (e.g.
+    /// shell-builtin `read -s`).
+    public func isSafeForRunExecution(shellPID: pid_t) -> Bool {
+        isShellForeground(shellPID: shellPID) && !needsSecureInput
+    }
+
     /// Builds a `PTYState` from raw POSIX `termios.c_lflag` bits and a foreground pgid.
     public static func from(lflag: tcflag_t, foregroundPGID: pid_t?) -> PTYState {
         let canonical = (lflag & tcflag_t(ICANON)) != 0

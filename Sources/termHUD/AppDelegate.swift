@@ -3,18 +3,39 @@ import HUDKit
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    enum SnapshotRequest: Equatable {
+        case none
+        case render(path: String, secureMode: Bool)
+        case missingPath
+    }
+
+    nonisolated static func parseSnapshotArguments(_ args: [String]) -> SnapshotRequest {
+        guard let index = args.firstIndex(of: "--snapshot") else { return .none }
+        guard args.indices.contains(index + 1) else { return .missingPath }
+        let path = args[index + 1]
+        guard !path.isEmpty, !path.hasPrefix("--") else { return .missingPath }
+        let modeIndex = args.firstIndex(of: "--snapshot-mode").flatMap { args.indices.contains($0 + 1) ? $0 + 1 : nil }
+        let secureMode = modeIndex.map { args[$0] == "secure" } ?? false
+        return .render(path: path, secureMode: secureMode)
+    }
+
     private var model: AppModel!
     private var panel: PanelController!
     private var control: ControlHost!
     private var statusItem: NSStatusItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let snapshotRequest = Self.parseSnapshotArguments(CommandLine.arguments)
+        if case .missingPath = snapshotRequest {
+            FileHandle.standardError.write(Data("usage: termHUD --snapshot <path.png> [--snapshot-mode secure]\n".utf8))
+            exit(2)
+        }
+
         // A menu bar app has no main menu, so without this ⌘C/⌘V/⌘X/⌘A/⌘Z do nothing in the terminal.
         HUDEditMenu.install(appName: "termHUD")
 
-        let args = CommandLine.arguments
-        let snapshotIndex = args.firstIndex(of: "--snapshot").flatMap { args.indices.contains($0 + 1) ? $0 : nil }
-        let isSnapshot = snapshotIndex != nil
+        let isSnapshot: Bool
+        if case .render = snapshotRequest { isSnapshot = true } else { isSnapshot = false }
 
         // A `--snapshot` run only draws: no control socket (a running app owns that name, and
         // starting the socket announces the app to MacHUD), no hotkey, no menu bar item, no
@@ -23,7 +44,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel = PanelController(model: model)
         control = ControlHost(model: model, panel: panel)
 
-        if !isSnapshot {
+        switch snapshotRequest {
+        case .none:
             control.start()
             setupStatusItem()
             // Menu bar consolidation: MacHUD shows this menu inside its own (`menu`, `menu-invoke`)
@@ -34,10 +56,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Shortcuts are the manifest's `commands`. MacHUD registers them while it runs; on
             // its own the app registers their defaults and runs them through its router.
             HUDCommandHotKeys.attach(HUDCommandRunner(router: control.router), enabled: AppEnvironment.hotKeysEnabled)
-        } else if let i = snapshotIndex {
-            let url = URL(fileURLWithPath: args[i + 1])
-            let modeIndex = args.firstIndex(of: "--snapshot-mode").flatMap { args.indices.contains($0 + 1) ? $0 + 1 : nil }
-            let secureMode = modeIndex.map { args[$0] == "secure" } ?? false
+        case .render(let path, let secureMode):
+            let url = URL(fileURLWithPath: path)
             panel.session.loadSnapshotDemo(secureInput: secureMode)
             panel.show(HUDPanelTransition(reason: .hover))
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
@@ -49,6 +69,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 NSApp.terminate(nil)
             }
+        case .missingPath:
+            break
         }
     }
 

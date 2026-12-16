@@ -31,6 +31,17 @@ final class SafetyGuardTests: XCTestCase {
 
         let rawModeApp = PTYState.from(lflag: 0, foregroundPGID: 300)
         XCTAssertFalse(rawModeApp.needsSecureInput)
+
+        let myPID = getpid()
+        let myPGID = getpgid(myPID)
+        let shellPrompt = PTYState.from(lflag: tcflag_t(ICANON | ECHO), foregroundPGID: myPGID)
+        XCTAssertTrue(shellPrompt.isSafeForRunExecution(shellPID: myPID))
+
+        // Shell-builtin `read -s`: shell is foreground, but echo is off (password prompt).
+        let shellReadSecret = PTYState.from(lflag: tcflag_t(ICANON), foregroundPGID: myPGID)
+        XCTAssertTrue(shellReadSecret.isShellForeground(shellPID: myPID))
+        XCTAssertTrue(shellReadSecret.needsSecureInput)
+        XCTAssertFalse(shellReadSecret.isSafeForRunExecution(shellPID: myPID))
     }
 
     func testPTYInspectorReadsRealOpenPTYTermiosAndCurrentProcessCWD() throws {
