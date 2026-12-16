@@ -1,52 +1,82 @@
 import Foundation
 import XCTest
-@testable import termHUDKit
+import termHUDKit
 
 final class AppSettingsTests: XCTestCase {
-    func testApplyingParsesStrings() throws {
-        let next = try AppSettings().applying(["greeting": "  hi  ", "showCount": "off"])
-        XCTAssertEqual(next, AppSettings(greeting: "hi", showCount: false))
+    func testDefaultsMatchSchemaExpectations() {
+        let s = AppSettings()
+        XCTAssertEqual(s.shell, "")
+        XCTAssertEqual(s.fontName, "")
+        XCTAssertEqual(s.fontSize, 13)
+        XCTAssertEqual(s.opacity, 0.9)
+        XCTAssertEqual(s.dropEdge, .top)
+        XCTAssertEqual(s.keepSessionOnHide, true)
+        XCTAssertEqual(Set(s.json.keys), AppSettings.keys)
     }
 
-    func testApplyingRejectsBadValuesWithoutPartialChanges() {
-        let settings = AppSettings()
-        XCTAssertThrowsError(try settings.applying(["showCount": "maybe"])) {
-            XCTAssertEqual($0 as? AppSettings.SettingsError, .invalid(key: "showCount", value: "maybe"))
+    func testApplyingValidValuesUpdatesAllSettings() throws {
+        let updated = try AppSettings().applying([
+            "shell": "/bin/zsh",
+            "fontName": "Menlo",
+            "fontSize": "15.5",
+            "opacity": "0.85",
+            "dropEdge": "bottom",
+            "keepSessionOnHide": "false",
+        ])
+        XCTAssertEqual(updated.shell, "/bin/zsh")
+        XCTAssertEqual(updated.fontName, "Menlo")
+        XCTAssertEqual(updated.fontSize, 15.5)
+        XCTAssertEqual(updated.opacity, 0.85)
+        XCTAssertEqual(updated.dropEdge, .bottom)
+        XCTAssertEqual(updated.keepSessionOnHide, false)
+    }
+
+    func testApplyingRejectsInvalidValuesAndUnknownKeys() {
+        let base = AppSettings()
+        XCTAssertThrowsError(try base.applying(["shell": "zsh"]))
+        XCTAssertThrowsError(try base.applying(["shell": "/bin/zsh\nwhoami"]))
+        XCTAssertThrowsError(try base.applying(["fontName": "Menlo\nBold"]))
+        XCTAssertThrowsError(try base.applying(["fontSize": "5"]))
+        XCTAssertThrowsError(try base.applying(["fontSize": "48"]))
+        XCTAssertThrowsError(try base.applying(["fontSize": "nan"]))
+        XCTAssertThrowsError(try base.applying(["opacity": "0.1"]))
+        XCTAssertThrowsError(try base.applying(["opacity": "1.5"]))
+        XCTAssertThrowsError(try base.applying(["dropEdge": "diagonal"]))
+        XCTAssertThrowsError(try base.applying(["keepSessionOnHide": "maybe"]))
+        XCTAssertThrowsError(try base.applying(["unknownKey": "1"]))
+    }
+
+    func testApplyingEmptyShellAndFontNameResetsToSystemDefaults() throws {
+        var s = AppSettings(shell: "/bin/bash", fontName: "Menlo")
+        s = try s.applying(["shell": "", "fontName": ""])
+        XCTAssertEqual(s.shell, "")
+        XCTAssertEqual(s.fontName, "")
+    }
+
+    func testResilientDecodeKeepsGoodFieldsAndFallsBackOnBadOnes() throws {
+        let raw = """
+        {
+          "shell": "/bin/zsh",
+          "fontSize": 999,
+          "opacity": "not-a-number",
+          "dropEdge": "left",
+          "keepSessionOnHide": false
         }
-        XCTAssertThrowsError(try settings.applying(["greeting": " "]))
-        XCTAssertThrowsError(try settings.applying(["colour": "red"])) {
-            XCTAssertEqual($0 as? AppSettings.SettingsError, .unknownKey("colour"))
-        }
+        """
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: Data(raw.utf8))
+        XCTAssertEqual(decoded.shell, "/bin/zsh")
+        XCTAssertEqual(decoded.fontSize, AppSettings.defaultFontSize)
+        XCTAssertEqual(decoded.opacity, AppSettings.defaultOpacity)
+        XCTAssertEqual(decoded.dropEdge, .left)
+        XCTAssertEqual(decoded.keepSessionOnHide, false)
     }
 
     func testSaveAndLoadRoundTrip() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("termhud-settings-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("preferences.json")
-        XCTAssertEqual(AppSettings.load(from: url), AppSettings(), "missing file reads as defaults")
-        let custom = AppSettings(greeting: "yo", showCount: false)
-        try custom.save(to: url)
-        XCTAssertEqual(AppSettings.load(from: url), custom)
-    }
-
-    func testLoadMergesSavedValuesOverDefaultsKeyByKey() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let url = dir.appendingPathComponent("preferences.json")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        // Written before showCount existed, plus a key a later version dropped.
-        try Data(#"{"greeting": "yo", "retired": 3}"#.utf8).write(to: url)
-        XCTAssertEqual(AppSettings.load(from: url), AppSettings(greeting: "yo", showCount: true))
-        // One value of the wrong type falls back alone; the rest are kept.
-        try Data(#"{"greeting": "yo", "showCount": "sometimes"}"#.utf8).write(to: url)
-        XCTAssertEqual(AppSettings.load(from: url), AppSettings(greeting: "yo", showCount: true))
-        try Data(#"{"greeting": 7, "showCount": false}"#.utf8).write(to: url)
-        XCTAssertEqual(AppSettings.load(from: url), AppSettings(showCount: false))
-        try Data("not json".utf8).write(to: url)
-        XCTAssertEqual(AppSettings.load(from: url), AppSettings())
-    }
-
-    func testJSONCoversEveryKey() {
-        XCTAssertEqual(Set(AppSettings().json.keys), AppSettings.keys)
+        let original = AppSettings(shell: "/bin/bash", fontName: "JetBrains Mono", fontSize: 14, opacity: 0.75, dropEdge: .right, keepSessionOnHide: false)
+        try original.save(to: url)
+        XCTAssertEqual(AppSettings.load(from: url), original)
     }
 }
