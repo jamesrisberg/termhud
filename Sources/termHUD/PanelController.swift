@@ -1,96 +1,352 @@
 import AppKit
 import HUDKit
 import SwiftUI
+import termHUDKit
 
-/// Owns the hover panel: a non-activating `HUDPanelWindow` whose content is a `HUDGlassView`
-/// (the family's blurred, tinted backdrop) hosting the SwiftUI `PanelView`. (A SwiftUI-only
-/// panel can use `.hudGlass()` instead; the AppKit container keeps `--snapshot` able to draw
-/// the content alone.)
-/// MacHUD shows it from its dock button (`panel show from= anchor= reason=hover`) and hides it
-/// when the pointer leaves (`panel hide to=`).
+extension DropEdge {
+    var hudEdge: HUDEdge {
+        switch self {
+        case .top: return .top
+        case .bottom: return .bottom
+        case .left: return .left
+        case .right: return .right
+        }
+    }
+}
+
+/// Owns the hover terminal panel: a keyable, resizable, non-activating `HUDPanelWindow`
+/// hosting a `HUDGlassView`, a slim header bar, and the live SwiftTerm terminal view.
+///
+/// Focus invariants:
+/// - `reason=hover` shows the panel WITHOUT taking keyboard focus.
+/// - Every other show (hotkey, click, `reason=summon`, `action run`, menu toggle) makes the
+///   panel key and focuses the terminal view.
+/// - Hiding releases Secure Keyboard Entry immediately and returns keyboard focus to the
+///   previous application when the panel held focus.
 @MainActor
-final class PanelController {
-    static let size = CGSize(width: 320, height: 160)
+final class PanelController: NSObject, NSWindowDelegate {
+    static let size = CGSize(width: 680, height: 380)
+    static let minSize = CGSize(width: 400, height: 220)
+    static let glassStyle = HUDGlassView.Style(cornerRadius: 16, borderWidth: 0.5, borderAlpha: 0.22, gloss: false)
+    private static let headerHeight: CGFloat = 30
 
     let model: AppModel
+    let session: TerminalSessionControlling
     let window: HUDPanelWindow
-    private let glass = HUDGlassView(style: .panel)
-    private let host: NSHostingView<PanelView>
+
+    private let glass = HUDGlassView(style: PanelController.glassStyle)
+    private let contentContainer = NSView()
+    private let terminalContainer = NSView()
+    private let divider = NSView()
+    private var headerHost: NSHostingView<PanelHeaderView>!
+    private var keyMonitor: Any?
+    private var escapeDetector = DoubleEscapeDetector()
+
     /// MacHUD's placement clears the entire dock, including both arms at a corner.
-    private var assignedFrame: CGRect?
+    private(set) var assignedFrame: CGRect?
     /// Whether the panel is meant to be on screen (`isVisible` stays true during a fade-out).
     private(set) var isShown = false
-    /// Called when visibility changes (for `state` events).
-    var onStateChange: (() -> Void)?
+    /// The app that was frontmost before termHUD took focus; restored on hide.
+    private(set) var previousApp: NSRunningApplication?
+    /// Tracks whether the latest show took focus (for unit tests and hide focus restoration).
+    private(set) var lastShowTookFocus = false
 
-    init(model: AppModel) {
+    /// Called when visibility or session status changes (for `state` events).
+    var onStateChange: (() -> Void)?
+    /// Called when the user clicks "Open in Terminal" in the header.
+    var onOpenInTerminal: (() -> Void)?
+
+    init(model: AppModel, session: TerminalSessionControlling? = nil) {
         self.model = model
-        window = HUDPanelWindow(contentRect: CGRect(origin: .zero, size: Self.size))
+        self.session = session ?? LiveTerminalSession(model: model)
+        self.window = HUDPanelWindow(
+            contentRect: CGRect(origin: .zero, size: Self.size),
+            styleMask: HUDPanelWindow.recipeStyleMask.union(.resizable),
+            backing: .buffered,
+            defer: false
+        )
+        super.init()
+
+        window.keyable = true
+        window.applyHUDRecipe(behavior: .hover)
+        window.panelID = ControlHost.panelID
         window.title = "termHUD"
-        host = NSHostingView(rootView: PanelView(model: model))
-        glass.frame = CGRect(origin: .zero, size: Self.size)
-        host.frame = glass.bounds
-        host.autoresizingMask = [.width, .height]
-        glass.addSubview(host)
-        window.contentView = glass
-        center()
+        window.identifier = NSUserInterfaceItemIdentifier("xyz.machud.termhud.main")
+        window.becomesKeyOnlyIfNeeded = false
+        window.minSize = Self.minSize
+        window.delegate = self
+
+        setupViews()
+        wireCallbacks()
+        installKeyMonitor()
+        positionAtDropEdge()
     }
 
-    /// MacHUD assigns the destination before showing. The button anchor is a fallback for
-    /// callers that send only a transition; it cannot describe the whole dock's geometry.
+    deinit {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+    }
+
+    private func installKeyMonitor() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.window === self.window else { return event }
+            return self.handlePanelKeyDown(event) ? nil : event
+        }
+    }
+
+    /// Handles double-Escape hide and Return-to-restart after shell exit while leaving single
+    /// Escape, IME composition, and all normal terminal input untouched.
+    private func handlePanelKeyDown(_ event: NSEvent) -> Bool {
+        session.handleKeyActivity()
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if event.keyCode == 36, modifiers.isEmpty, !session.isRunning, session.restartIfExited() {
+            escapeDetector.reset()
+            return true
+        }
+        if event.keyCode == 53, modifiers.isEmpty {
+            if escapeDetector.recordEscape(at: event.timestamp, isComposing: session.isComposingIME) {
+                hide()
+                return true
+            }
+            return false
+        }
+        escapeDetector.reset()
+        return false
+    }
+
+    private func setupViews() {
+        glass.frame = CGRect(origin: .zero, size: Self.size)
+
+        contentContainer.translatesAutoresizingMaskIntoConstraints = false
+        contentContainer.wantsLayer = true
+
+        headerHost = NSHostingView(rootView: PanelHeaderView(
+            model: model,
+            onOpenInTerminal: { [weak self] in self?.onOpenInTerminal?() },
+            onNewSession: { [weak self] in self?.newSession() },
+            onHide: { [weak self] in self?.hide() }
+        ))
+        headerHost.translatesAutoresizingMaskIntoConstraints = false
+
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        divider.wantsLayer = true
+        divider.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
+
+        terminalContainer.translatesAutoresizingMaskIntoConstraints = false
+        terminalContainer.wantsLayer = true
+
+        contentContainer.addSubview(headerHost)
+        contentContainer.addSubview(divider)
+        contentContainer.addSubview(terminalContainer)
+
+        glass.addSubview(contentContainer)
+        NSLayoutConstraint.activate([
+            contentContainer.leadingAnchor.constraint(equalTo: glass.leadingAnchor),
+            contentContainer.trailingAnchor.constraint(equalTo: glass.trailingAnchor),
+            contentContainer.topAnchor.constraint(equalTo: glass.topAnchor),
+            contentContainer.bottomAnchor.constraint(equalTo: glass.bottomAnchor),
+
+            headerHost.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
+            headerHost.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
+            headerHost.topAnchor.constraint(equalTo: contentContainer.topAnchor),
+            headerHost.heightAnchor.constraint(equalToConstant: Self.headerHeight),
+
+            divider.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
+            divider.topAnchor.constraint(equalTo: headerHost.bottomAnchor),
+            divider.heightAnchor.constraint(equalToConstant: 1),
+
+            terminalContainer.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor, constant: 8),
+            terminalContainer.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor, constant: -8),
+            terminalContainer.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 4),
+            terminalContainer.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor, constant: -8),
+        ])
+
+        installTerminalView(session.terminalNSView)
+        window.contentView = glass
+    }
+
+    private func installTerminalView(_ view: NSView) {
+        terminalContainer.subviews.forEach { $0.removeFromSuperview() }
+        view.translatesAutoresizingMaskIntoConstraints = false
+        terminalContainer.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: terminalContainer.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: terminalContainer.trailingAnchor),
+            view.topAnchor.constraint(equalTo: terminalContainer.topAnchor),
+            view.bottomAnchor.constraint(equalTo: terminalContainer.bottomAnchor),
+        ])
+        if isShown && window.isKeyWindow {
+            window.makeFirstResponder(view)
+        }
+    }
+
+    private func wireCallbacks() {
+        model.onSettingsChange = { [weak self] settings in
+            self?.session.apply(settings: settings)
+        }
+        session.onStateChange = { [weak self] in
+            self?.onStateChange?()
+        }
+        session.onInstallTerminalView = { [weak self] view in
+            self?.installTerminalView(view)
+        }
+    }
+
+    /// Shows the panel, starting the persistent login shell lazily if needed.
+    /// Takes keyboard focus on every show except `reason=hover`.
     func show(_ transition: HUDPanelTransition = HUDPanelTransition()) {
-        if !isShown { model.panelOpened() }
+        session.ensureStarted()
+
+        let shouldFocus = HUDPanelWindow.takesFocus(transition)
+        lastShowTookFocus = shouldFocus
+        if !isShown, shouldFocus,
+           let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            previousApp = front
+        }
+
         isShown = true
         if let from = transition.from {
             let frame = assignedFrame ?? transition.panelFrame(size: window.frame.size) ?? window.frame
             HUDAnimation.slide(in: window, from: from, to: frame)
+        } else if let assigned = assignedFrame {
+            HUDAnimation.fadeIn(window, to: assigned)
         } else {
-            HUDAnimation.fadeIn(window, to: assignedFrame)
+            let frame = defaultDropFrame()
+            HUDAnimation.slide(in: window, from: model.settings.dropEdge.hudEdge, to: frame)
+        }
+
+        if shouldFocus {
+            window.activateOnShow(transition)
+            window.makeFirstResponder(session.terminalNSView)
+            session.updateSecureInput(panelIsKey: window.isKeyWindow)
         }
         onStateChange?()
     }
 
-    /// Hides the panel, sliding toward `to=` (the dock) when given.
+    /// Hides the panel, releasing Secure Keyboard Entry immediately and returning focus
+    /// to the previous application if the panel was key.
     func hide(_ transition: HUDPanelTransition = HUDPanelTransition()) {
         guard isShown else { return }
+        let hadFocus = window.isKeyWindow || lastShowTookFocus
         isShown = false
+        lastShowTookFocus = false
+        session.releaseSecureInput()
+
+        if hadFocus {
+            returnFocusToPreviousApp()
+        }
+
         if let to = transition.to {
             HUDAnimation.slideOut(window, toward: to)
+        } else if assignedFrame == nil {
+            HUDAnimation.slideOut(window, toward: model.settings.dropEdge.hudEdge)
         } else {
             HUDAnimation.fadeOut(window)
         }
+
+        if !model.settings.keepSessionOnHide {
+            session.terminateSession()
+        }
         onStateChange?()
     }
 
-    func toggle() { isShown ? hide() : show() }
+    func toggle(_ transition: HUDPanelTransition = HUDPanelTransition()) {
+        if isShown {
+            hide(transition)
+        } else {
+            show(transition)
+        }
+    }
+
+    func newSession() {
+        session.restartSession()
+        if isShown {
+            window.makeFirstResponder(session.terminalNSView)
+        }
+    }
 
     func setFrame(_ frame: CGRect) {
         assignedFrame = frame
         window.setFrame(frame, display: true)
     }
 
-    private func center() {
-        guard let screen = NSScreen.main?.visibleFrame else { return }
-        window.setFrameOrigin(CGPoint(x: screen.midX - Self.size.width / 2, y: screen.midY - Self.size.height / 2))
+    /// Releases secure input and terminates the running shell on app quit.
+    func shutdown() {
+        session.releaseSecureInput()
+        session.terminateSession()
     }
+
+    // MARK: - NSWindowDelegate
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        window.makeFirstResponder(session.terminalNSView)
+        session.updateSecureInput(panelIsKey: true)
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        escapeDetector.reset()
+        session.updateSecureInput(panelIsKey: false)
+    }
+
+    // MARK: - Focus & Layout helpers
+
+    private func returnFocusToPreviousApp() {
+        let target = previousApp
+        previousApp = nil
+        guard let target, !target.isTerminated,
+              target.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+            return
+        }
+        NSApp.yieldActivation(to: target)
+        target.activate()
+    }
+
+    private func defaultDropFrame() -> CGRect {
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+        guard let visible = screen?.visibleFrame else {
+            return window.frame
+        }
+        return DropEdgeLayout.frame(size: window.frame.size, edge: model.settings.dropEdge, in: visible)
+    }
+
+    private func positionAtDropEdge() {
+        window.setFrame(defaultDropFrame(), display: false)
+    }
+
+    // MARK: - Snapshots
 
     /// `--snapshot <png>`: renders the panel's content over a dark stand-in for the glass (the
     /// real backdrop needs Screen Recording to capture), for docs and UI checks.
     func writeSnapshot(to url: URL) throws {
-        let view: NSView = host
+        contentContainer.layoutSubtreeIfNeeded()
+        let view: NSView = contentContainer
         let size = view.bounds.size
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds),
               let context = NSGraphicsContext(bitmapImageRep: rep) else {
             throw CocoaError(.fileWriteUnknown)
         }
         let rect = CGRect(origin: .zero, size: size)
-        let radius = HUDGlassView.Style.panel.cornerRadius
+        let radius = Self.glassStyle.cornerRadius
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = context
-        NSColor(calibratedWhite: 0.13, alpha: 1).setFill()
-        NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+        let clip = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+        clip.addClip()
+        NSColor(calibratedRed: 0.08, green: 0.09, blue: 0.11, alpha: 1).setFill()
+        rect.fill()
         NSGraphicsContext.restoreGraphicsState()
+
         view.cacheDisplay(in: view.bounds, to: rep)
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        NSColor.white.withAlphaComponent(Self.glassStyle.borderAlpha).setStroke()
+        let border = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
+        border.lineWidth = 1
+        border.stroke()
+        NSGraphicsContext.restoreGraphicsState()
+
         guard let png = rep.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
         try png.write(to: url)
     }

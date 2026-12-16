@@ -1,85 +1,72 @@
 # termHUD's MacHUD contract
 
-termHUD implements the MacHUD contract through HUDKit. MacHUD reads
-`termHUD.app/Contents/Resources/machud.json` without launching the app and talks to the running
-app over a Unix socket. The shared parts (socket framing, the required verbs' requests, replies
-and errors, `subscribe`, the settings schema format, what MacHUD sends and expects) are specified
-in HUDKit's [docs/CONTRACT.md](../../hudkit/docs/CONTRACT.md); this page lists what termHUD adds.
+termHUD implements HUDKit contract 0.6. MacHUD reads `termHUD.app/Contents/Resources/machud.json` without launching the app and drives the running app over its Unix socket. Shared rules (socket framing, required verbs, `subscribe`, settings schema format, shortcut handoff) are specified in HUDKit's [docs/CONTRACT.md](../../hudkit/docs/CONTRACT.md); this page lists what termHUD adds.
 
-- Manifest: `Sources/termHUD/Resources/machud.json`: app `xyz.machud.termhud`, socket
-  `termhud`, one panel `main` (`kind: hover`, `order: 90`, symbol `sparkles`, default 320x160,
-  settings schema `settings.json`).
-- Hover: `panel show from=<edge> anchor=x,y,w,h` slides the panel out of the dock next to the
-  button (`HUDPanelTransition.panelFrame`, `HUDAnimation.slide(in:)`); `panel hide to=<edge>` slides
-  it back while fading out. Without options it fades in or out where it is. It never takes focus.
-- Socket: `~/Library/Application Support/MacHUD/sockets/termhud.sock` (0600); framing and error
-  replies as in HUDKit's CONTRACT.md.
-- CLI: `termhud <command> [key=value ...]` (in `termHUD.app/Contents/Helpers/termhud`, linked
-  onto PATH by `install.sh`; grammar and exit codes in HUDKit's docs/CLI.md). `say` is shorthand
-  for `action name=say`.
+- Manifest: `Sources/termHUD/Resources/machud.json` (`xyz.machud.termhud`, socket `termhud`, panel `main`: `kind: hover`, `order: 90`, symbol `terminal`, default `680x380`, settings schema `settings.json`).
+- Hover and focus:
+  - `panel show ... reason=hover` orders the panel in without taking keyboard focus or activating the app.
+  - Every other show (`reason=summon`, `reason=click`, plain `panel show`, hotkey toggle, `action run`) makes the panel key and focuses the terminal view.
+  - Hiding releases macOS Secure Keyboard Entry immediately and returns focus to the previous app when the panel held focus.
+  - When MacHUD assigns a frame (`panel frame`) or dock edge (`from=`/`to=`), those win. Otherwise, termHUD slides in from `dropEdge`.
+- Secure Keyboard Entry: enabled (`EnableSecureEventInput`) only while the panel is key and the pty is in canonical mode with echo disabled (`ICANON && !ECHO`, e.g. `sudo`); released immediately on resign key, hide, shell exit, or quit.
+- Socket: `~/Library/Application Support/MacHUD/sockets/termhud.sock` (`0600`).
+- CLI: `termhud <command> [key=value ...]` (`Contents/Helpers/termhud`). Shorthands: `run`, `new-session`, `open-in`, `settings get|set|schema`.
 
 ## Verbs
 
 | Command | Args | Result |
 |---|---|---|
-| `hello` | | `{app, name, hudkit, version, panels, verbs}`: `hudkit` is the contract version, `version` the app's |
-| `state` | | `{panels: [{id: "main", visible, mode, status}]}`: `status` is the text shown |
-| `subscribe` | `events=state` (optional) | acknowledged, then `{"event": "state", ...}` on visibility, text and settings changes |
-| `panel show` / `hide` / `toggle` | `id=main`, plus MacHUD's `from=`/`to=`/`anchor=`/`reason=` | see Hover |
-| `panel frame` | `id=main x= y= w= h=` | AppKit screen coordinates; at least 100x60 |
-| `settings get` | `key=` (optional) | `{settings: {greeting, showCount, menuBar.consumed}}` |
-| `settings set` | `key=value ...` | validates every value before applying any |
+| `hello` | | `{app, name, hudkit, version, panels, verbs, statusItem, hotkeys}` |
+| `state` | | `{panels: [{id: "main", visible, mode, status}], hotkeys}`: `status` is the terminal title or abbreviated working directory |
+| `subscribe` | `events=state,hotkeys` (optional) | acknowledged, then `state` and `hotkeys` events |
+| `panel show` / `hide` / `toggle` | `id=main`, optional `from=`/`to=`/`anchor=`/`reason=` | `{visible, mode, onActiveSpace?}` |
+| `panel frame` | `id=main x= y= w= h=` | AppKit screen coordinates; minimum `100x60` |
+| `settings get` | `key=` (optional) | `{settings: {shell, fontName, fontSize, opacity, dropEdge, keepSessionOnHide, menuBar.consumed}}` |
+| `settings set` | `key=value ...` | all-or-nothing validation before applying |
 | `settings schema` | | `{schema}` from `settings.json` |
-| `action say` | `text=` (optional) | shows `text`; empty or missing goes back to the greeting. `{text}` |
+| `action run` | `text=<single-line command>` | refuses empty or multi-line text; shows panel; if shell is the pty foreground process group, clears any half-typed prompt (`⌃E ⌃U`) and sends `text` + Return (`executed: true`); otherwise types `text` without Return (`executed: false`). `{executed, shellForeground, visible}` |
+| `action new-session` | | ends the running shell and starts a fresh login shell, showing the panel. `{running, visible}` |
+| `action open-in` | `app=` (optional name or bundle id) | opens the shell's current working directory in the preferred installed terminal app (Ghostty, iTerm2, WezTerm, Kitty, Alacritty, Warp, Terminal.app). `{directory, app}` |
 | `action show` / `hide` / `toggle` | | same as the panel verbs |
-| `menu` / `menu-invoke` | `id=` (and optional `title=`) for `menu-invoke` | the status menu, so MacHUD can host it (menu bar consolidation) |
-| `quit` | | replies, then quits (the socket file is removed) |
-| `help` | | lists the registered commands |
+| `menu` / `menu-invoke` | `id=` (optional `title=`) | status menu consolidation |
+| `quit` | | replies, terminates shell, releases secure input, quits and removes socket |
+| `help` | | lists registered socket commands |
 
 ## Commands
 
-The manifest's `commands`, offered in MacHUD's search bar and on its Shortcuts page (see
-HUDKit's CONTRACT.md, Commands):
+Declared in `machud.json` (`HUDCommandHotKeys` handles standalone fallback when MacHUD is not hosting shortcuts):
 
-| Id | Title | Runs | Default shortcut |
-|---|---|---|---|
-| `toggle` | Show termHUD | panel `main` | ⌃⌥H |
-| `say` | Say something in termHUD | `action say`, input `text` | none |
-
-While MacHUD hosts shortcuts (`host.json` `hostsHotkeys`) it registers ⌃⌥H itself; otherwise
-`HUDCommandHotKeys` registers the defaults (not with `TERMHUD_NO_HOTKEYS`). `hello` reports
-which in `hotkeys`.
+| Id | Title | Runs | Default shortcut | Flags |
+|---|---|---|---|---|
+| `toggle` | Show termHUD | panel `main` | `⌃⌥T` | |
+| `run` | Run in termHUD | `action run`, input `text` | none | `agents: false` |
+| `new-session` | New terminal session | `action new-session` | none | `confirm: true` |
+| `open-in` | Open working directory in Terminal | `action open-in` | none | |
 
 ## Settings
 
-| Key | Type | Default |
-|---|---|---|
-| `greeting` | string | `Hello from termHUD` |
-| `showCount` | bool | `true` |
-| `menuBar.consumed` | bool | `true`: hide the menu bar icon while MacHUD hosts the menu (served by HUDKit) |
-
-Stored in `<home>/preferences.json` (`menuBar.consumed` in `<home>/menubar.json`), where home is
-`~/Library/Application Support/termHUD` or `$TERMHUD_HOME`. Saved values are merged over
-the defaults key by key: a setting added later, or a saved value that does not decode, takes
-its default and leaves the others alone.
-
-## Menu bar consolidation
-
-While MacHUD runs it shows termHUD's status menu inside its own (`menu`, `menu-invoke`) and the
-menu bar icon hides (`HUDStatusItemPolicy`); the icon comes back when MacHUD quits or the user
-turns `menuBar.consumed` off. `HUDEditMenu` is installed at launch so ⌘C/⌘V/⌘X/⌘A/⌘Z work in text
-fields.
+| Key | Type | Default | Range / Options |
+|---|---|---|---|
+| `shell` | path | `""` | empty (user login shell) or absolute path |
+| `fontName` | string | `""` | empty (system monospace) or font name |
+| `fontSize` | number | `13` | `9`–`32` |
+| `opacity` | number | `0.9` | `0.3`–`1.0` |
+| `dropEdge` | enum | `top` | `top`, `bottom`, `left`, `right` |
+| `keepSessionOnHide` | bool | `true` | `true` / `false` |
+| `menuBar.consumed` | bool | `true` | served by HUDKit (`<home>/menubar.json`) |
 
 ## Environment
 
 | Variable | Read by | Effect |
 |---|---|---|
-| `TERMHUD_HOME` | app | base directory for everything the app writes |
+| `TERMHUD_HOME` | app | base directory for `preferences.json` and `menubar.json` |
 | `TERMHUD_SOCKET` | app, CLI | socket name instead of `termhud` |
-| `TERMHUD_NO_HOTKEYS` | app | skip global hotkeys |
+| `TERMHUD_NO_HOTKEYS` | app | disable standalone global hotkey registration |
+| `HUD_NO_ANNOUNCE` | HUDKit, build | skip MacHUD launch/build announcements |
 
 ## Launch flags
 
 | Flag | Effect |
 |---|---|
-| `--snapshot <path.png>` | show the panel, write a PNG of it after 1 s, print the path and quit; serves no socket, announces nothing, registers no hotkey and adds no menu bar item |
+| `--snapshot <path.png>` | renders deterministic sample terminal output to a PNG and quits; serves no socket, spawns no shell, registers no hotkey, and announces nothing |
+| `--snapshot-mode secure` | optional modifier with `--snapshot`: renders the Secure Keyboard Entry password-prompt header state |

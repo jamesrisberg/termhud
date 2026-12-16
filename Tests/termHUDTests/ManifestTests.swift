@@ -22,6 +22,7 @@ final class ManifestTests: XCTestCase {
         XCTAssertEqual(manifest.socket, "termhud", "socket name = CLI name = repo name")
         let panel = try XCTUnwrap(manifest.panel(id: ControlHost.panelID))
         XCTAssertEqual(panel.kind, .hover)
+        XCTAssertTrue(panel.verbs.contains("frame"))
     }
 
     @MainActor
@@ -42,6 +43,29 @@ final class ManifestTests: XCTestCase {
                 XCTAssertTrue(ControlHost.actions.contains(action), "command \(command.id): performAction does not handle \(action)")
             }
         }
+    }
+
+    func testCommandsMatchContractSafetyRequirements() throws {
+        let manifest = try manifest()
+        let byID = Dictionary(uniqueKeysWithValues: manifest.commands.map { ($0.id, $0) })
+
+        let toggle = try XCTUnwrap(byID["toggle"])
+        XCTAssertEqual(toggle.panel, ControlHost.panelID)
+        XCTAssertEqual(toggle.hotkey, HUDHotKey(key: "t", modifiers: ["control", "option"]))
+
+        let run = try XCTUnwrap(byID["run"])
+        XCTAssertEqual(run.action, "run")
+        XCTAssertEqual(run.input?.arg, "text")
+        XCTAssertEqual(run.agents, false, "run must set agents=false so MCP cannot use it as a shell")
+        XCTAssertNil(run.hotkey)
+
+        let newSession = try XCTUnwrap(byID["new-session"])
+        XCTAssertEqual(newSession.action, "new-session")
+        XCTAssertEqual(newSession.confirm, true)
+        XCTAssertNil(newSession.hotkey)
+
+        let openIn = try XCTUnwrap(byID["open-in"])
+        XCTAssertEqual(openIn.action, "open-in")
     }
 
     func testSettingsSchemaMatchesAppSettings() throws {

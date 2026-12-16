@@ -14,6 +14,8 @@ let package = Package(
     dependencies: [
         // Sibling checkout: ~/dev/hudkit next to ~/dev/termhud.
         .package(path: "../hudkit"),
+        // Full xterm-256color emulator and LocalProcessTerminalView (MIT).
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.6"),
     ],
     targets: [
         // Pure core: models, parsing, persistence. No AppKit UI; everything here is unit-tested.
@@ -23,7 +25,11 @@ let package = Package(
         ),
         .executableTarget(
             name: "termHUD",
-            dependencies: ["termHUDKit", .product(name: "HUDKit", package: "hudkit")],
+            dependencies: [
+                "termHUDKit",
+                .product(name: "HUDKit", package: "hudkit"),
+                .product(name: "SwiftTerm", package: "SwiftTerm"),
+            ],
             path: "Sources/termHUD",
             // Bundle files, assembled into the .app by hudkit/scripts/hud-build.sh.
             exclude: ["Resources"]

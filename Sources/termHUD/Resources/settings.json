@@ -2,17 +2,63 @@
   "version": 1,
   "settings": [
     {
-      "key": "greeting",
-      "title": "Greeting",
-      "type": "string",
-      "default": "Hello from termHUD",
-      "help": "What the panel says until `termhud say` changes it."
+      "key": "shell",
+      "title": "Shell",
+      "type": "path",
+      "group": "Session",
+      "default": "",
+      "help": "Path to your shell executable. Leave empty to use your login shell."
     },
     {
-      "key": "showCount",
-      "title": "Show how many times the panel was opened",
+      "key": "keepSessionOnHide",
+      "title": "Keep shell alive when hidden",
       "type": "bool",
-      "default": true
+      "group": "Session",
+      "default": true,
+      "help": "Preserves working directory, history and running commands across hide and show."
+    },
+    {
+      "key": "fontName",
+      "title": "Font name",
+      "type": "string",
+      "group": "Appearance",
+      "default": "",
+      "help": "Monospace font family or PostScript name. Leave empty for the system monospace font."
+    },
+    {
+      "key": "fontSize",
+      "title": "Font size",
+      "type": "number",
+      "group": "Appearance",
+      "min": 9,
+      "max": 32,
+      "step": 1,
+      "default": 13
+    },
+    {
+      "key": "opacity",
+      "title": "Background opacity",
+      "type": "number",
+      "group": "Appearance",
+      "min": 0.3,
+      "max": 1.0,
+      "step": 0.05,
+      "default": 0.9,
+      "help": "Opacity of the terminal background over HUD glass."
+    },
+    {
+      "key": "dropEdge",
+      "title": "Drop edge",
+      "type": "enum",
+      "group": "Panel",
+      "options": [
+        {"value": "top", "title": "Top"},
+        {"value": "bottom", "title": "Bottom"},
+        {"value": "left", "title": "Left"},
+        {"value": "right", "title": "Right"}
+      ],
+      "default": "top",
+      "help": "Screen edge used when sliding in from a hotkey without a MacHUD dock placement."
     }
   ]
 }

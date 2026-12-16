@@ -2,16 +2,16 @@
   "id": "xyz.machud.termhud",
   "name": "termHUD",
   "socket": "termhud",
-  "iconName": "sparkles",
+  "iconName": "terminal",
   "panels": [
     {
       "id": "main",
       "title": "termHUD",
-      "symbol": "sparkles",
+      "symbol": "terminal",
       "kind": "hover",
       "order": 90,
-      "defaultSize": [320, 160],
-      "verbs": ["show", "hide", "toggle", "frame", "say"],
+      "defaultSize": [680, 380],
+      "verbs": ["show", "hide", "toggle", "frame", "run", "new-session", "open-in"],
       "settingsSchema": "settings.json"
     }
   ],
@@ -20,14 +20,32 @@
       "id": "toggle",
       "title": "Show termHUD",
       "panel": "main",
-      "hotkey": {"key": "h", "modifiers": ["control", "option"]}
+      "hotkey": {"key": "t", "modifiers": ["control", "option"]},
+      "keywords": ["terminal", "shell", "console"]
     },
     {
-      "id": "say",
-      "title": "Say something in termHUD",
-      "action": "say",
-      "input": {"arg": "text", "placeholder": "What to say"},
-      "keywords": ["message", "greeting"]
+      "id": "run",
+      "title": "Run in termHUD",
+      "help": "Type a command into the terminal session and show the panel.",
+      "action": "run",
+      "input": {"arg": "text", "placeholder": "Command to run"},
+      "agents": false,
+      "keywords": ["command", "shell", "exec", "terminal"]
+    },
+    {
+      "id": "new-session",
+      "title": "New terminal session",
+      "help": "End the running shell and start a fresh login shell.",
+      "action": "new-session",
+      "confirm": true,
+      "keywords": ["reset", "restart", "shell"]
+    },
+    {
+      "id": "open-in",
+      "title": "Open working directory in Terminal",
+      "help": "Open the shell's current directory in your terminal app.",
+      "action": "open-in",
+      "keywords": ["terminal", "cwd", "directory", "folder"]
     }
   ]
 }

@@ -1,13 +1,10 @@
 # termHUD
 
-A MacHUD app: one hover panel that shows a greeting. Replace this line with what termHUD does,
-in one sentence. macOS 14+.
+A MacHUD hover-panel terminal: one persistent login shell on HUD glass powered by SwiftTerm. macOS 14+.
 
 ## What it is
 
-termHUD is a menu bar app (no Dock icon) with one panel on HUD glass. On its own it shows the
-panel from the menu bar icon or a hotkey; inside MacHUD it
-is a hover button in the tool dock whose panel slides out while the pointer is over it.
+termHUD is a menu bar app (no Dock icon) with a single hover terminal panel (`main`) backed by SwiftTerm's `LocalProcessTerminalView`. A hotkey drops it in from the screen edge, gives the terminal keyboard focus, and keeps your shell session (`cd`, history, running commands) alive across hide and show. Press the hotkey again—or press Escape twice quickly—to hide the panel and return focus to the app you were in.
 
 ## Install
 
@@ -18,70 +15,66 @@ ls ~/dev            # hudkit  termhud
 ~/dev/termhud/install.sh
 ```
 
-`install.sh` builds a release, quits a running copy, installs `/Applications/termHUD.app`, links
-the `termhud` command onto your PATH and launches it.
+`install.sh` builds a release, quits a running copy, installs `/Applications/termHUD.app`, links the `termhud` CLI onto your PATH, and launches it.
 
 ## Use
 
 | Key | Does |
 |---|---|
-| Control-Option-H | show or hide the panel |
+| Control-Option-T | show or hide termHUD (proposed default) |
+| Escape, Escape | hide termHUD and return focus to the previous app (suppressed during IME composition) |
 
-That is the default. While MacHUD runs it owns the shortcut (change it on MacHUD's Shortcuts
-page); on its own termHUD registers the default itself. MacHUD's search bar also offers
-"Show termHUD" and "Say something in termHUD".
+While MacHUD runs it owns the shortcut (change it on MacHUD's Shortcuts page); standalone, termHUD registers the default itself. MacHUD's search bar offers:
 
-The menu bar icon (sparkles) does the same and has Quit; while MacHUD runs the icon hides and
-MacHUD shows this menu in its own (turn `menuBar.consumed` off to keep the icon). In the MacHUD dock, hover the button to
-see the panel. termHUD takes no drops (a panel that does lists `acceptsFileDrop` in its manifest
-capabilities and handles `action drop`).
+- **Show termHUD** (`toggle`)
+- **Run in termHUD** (`run`, inline command input; disabled for AI agents via `agents: false`)
+- **New terminal session** (`new-session`, asks confirmation before restarting the shell)
+- **Open working directory in Terminal** (`open-in`, hands the current directory off to your full terminal app)
+
+Hovering termHUD's button in the MacHUD tool dock previews the panel without stealing keyboard focus. Clicking, summoning via hotkey, or running a command focuses the terminal.
+
+During password prompts (when the pty is in canonical mode with echo disabled, such as `sudo`), termHUD enables macOS Secure Keyboard Entry only while the panel is key and releases it immediately on hide, resign key, or exit.
+
+The menu bar icon offers Show/Hide, New Terminal Session, Open Directory in Terminal, and Quit; while MacHUD hosts menus, the icon hides automatically (opt out with `menuBar.consumed=false`).
 
 ## MacHUD contract
 
-Panel `main`, kind `hover`, socket `termhud`. Verbs: the HUDKit set (`hello`, `state`, `subscribe`,
-`panel show|hide|toggle|frame`, `settings get|set|schema`, `action`, `quit`) plus `action say`.
-Full reference: [docs/CONTRACT.md](docs/CONTRACT.md).
+Panel `main`, kind `hover`, socket `termhud`. Verbs: the HUDKit set (`hello`, `state`, `subscribe`, `panel show|hide|toggle|frame`, `settings get|set|schema`, `action`, `menu`, `menu-invoke`, `quit`) plus `action run`, `action new-session`, and `action open-in`. Full reference: [docs/CONTRACT.md](docs/CONTRACT.md).
 
 ```sh
 termhud hello
-termhud say text="Build finished"
 termhud panel toggle id=main
-termhud settings set showCount=0
+termhud run text="git status -sb"
+termhud new-session
+termhud open-in
+termhud settings set fontSize=14 opacity=0.85
 termhud quit
 ```
 
 ## Settings
 
-| Key | Type | Default | |
+| Key | Type | Default | Meaning |
 |---|---|---|---|
-| `greeting` | string | `Hello from termHUD` | what the panel says until `say` changes it |
-| `showCount` | bool | `true` | show how many times the panel was opened |
+| `shell` | path | `""` | path to the shell executable (empty uses your login shell) |
+| `fontName` | string | `""` | monospace font family or PostScript name (empty uses system monospace) |
+| `fontSize` | number | `13` | terminal font size in points (`9`–`32`) |
+| `opacity` | number | `0.9` | terminal background opacity over HUD glass (`0.3`–`1.0`) |
+| `dropEdge` | enum | `top` | slide edge (`top`, `bottom`, `left`, `right`) when shown without a dock placement |
+| `keepSessionOnHide` | bool | `true` | keep the login shell alive while hidden; `false` terminates on hide |
 | `menuBar.consumed` | bool | `true` | hide the menu bar icon while MacHUD hosts the menu |
 
-Set them in MacHUD's settings window or with `termhud settings set key=value`. Stored in
-`~/Library/Application Support/termHUD/preferences.json`.
+Set them in MacHUD's settings window or with `termhud settings set key=value`. Stored in `~/Library/Application Support/termHUD/preferences.json`.
 
 ## Build from source
 
 Needs Swift 5.9+ and HUDKit checked out next to this repo (`../hudkit`).
 
 ```sh
-swift test          # termHUDKitTests + termHUDTests
-./build.sh          # build/termHUD.app (release; ./build.sh debug for a debug build)
-./install.sh        # build, install to /Applications, link the CLI, launch
-.build/debug/termHUD --snapshot /tmp/termhud.png   # write a PNG of the panel and quit
+HUD_NO_ANNOUNCE=1 swift test     # termHUDKitTests + termHUDTests
+HUD_NO_ANNOUNCE=1 ./build.sh     # build/termHUD.app (release; ./build.sh debug for debug)
+./install.sh                     # build, install to /Applications, link CLI, launch
+build/termHUD.app/Contents/MacOS/termHUD --snapshot /tmp/termhud.png
 ```
-
-Build it and it shows up in the dock: with MacHUD running, `./build.sh` announces the new bundle
-and its button appears in the tool dock at once, before you launch it (`HUD_NO_ANNOUNCE=1` skips).
-
-`build.sh` and `install.sh` call HUDKit's shared `scripts/hud-build.sh` and `scripts/hud-install.sh`
-(set `HUDKIT_DIR` if HUDKit lives elsewhere). The version comes from [VERSION](VERSION); changes
-are in [CHANGELOG.md](CHANGELOG.md).
-
-The app and menu bar icons (`AppIcon.icns`, `MenuBarIcon.png`, `MenuBarIcon@2x.png` in
-`Sources/termHUD/Resources`) start as HUDKit's placeholder. Draw the app's glyph in
-`../hudkit/Icons/termhud.svg` (see its README) and run `../hudkit/scripts/hud-icon.sh termhud .`
 
 ## Isolation env vars for testing
 
@@ -93,10 +86,10 @@ The app and menu bar icons (`AppIcon.icns`, `MenuBarIcon.png`, `MenuBarIcon@2x.p
 | `HUD_NO_ANNOUNCE` | set to `1` so a test build or launch is not announced to a running MacHUD |
 
 ```sh
-TERMHUD_HOME=$(mktemp -d) TERMHUD_SOCKET=termhud-test TERMHUD_NO_HOTKEYS=1 HUD_NO_ANNOUNCE=1 .build/debug/termHUD &
-TERMHUD_SOCKET=termhud-test .build/debug/termHUDCLI hello
+TERMHUD_HOME=$(mktemp -d) TERMHUD_SOCKET=termhud-test TERMHUD_NO_HOTKEYS=1 HUD_NO_ANNOUNCE=1 build/termHUD.app/Contents/MacOS/termHUD &
+TERMHUD_SOCKET=termhud-test build/termHUD.app/Contents/Helpers/termhud hello
 ```
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). Uses [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) (MIT).
