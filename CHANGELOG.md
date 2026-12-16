@@ -6,6 +6,8 @@ All notable changes to termHUD are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-16
+
 ### Added
 - Persistent hover-panel terminal powered by SwiftTerm (`LocalProcessTerminalView`) running a login shell that stays alive across hide and show.
 - Contract 0.6 manifest commands and shortcut handoff (`toggle` with default `⌃⌥T`, `run` with inline command input and `agents: false`, `new-session` with confirmation, and `open-in` to open the current working directory in your terminal app).
@@ -14,7 +16,3 @@ All notable changes to termHUD are documented here. The format follows
 - Settings (`shell`, `fontName`, `fontSize`, `opacity`, `dropEdge`, `keepSessionOnHide`) with `settings.json` schema and `termhud` CLI shorthands.
 - Deterministic `--snapshot` rendering (normal and `--snapshot-mode secure`) with full environment isolation.
 
-## [0.1.0] - 2026-12-15
-
-### Added
-- Initial project scaffold from the HUDKit app template.
